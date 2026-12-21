@@ -1,0 +1,81 @@
+name: Mapa de BIOS aprovado
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  gravar:
+    if: github.event.label.name == 'aprovado' && startsWith(github.event.issue.title, 'Mapa BIOS')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extrair o mapa da issue
+        id: mapa
+        env:
+          CORPO: ${{ github.event.issue.body }}
+          NUM: ${{ github.event.issue.number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, unicodedata, datetime
+          corpo = os.environ['CORPO']
+          m = re.search(r'```json\s*(\{.*?\})\s*```', corpo, re.S)
+          if not m:
+              raise SystemExit('Nao achei o bloco ```json na issue')
+          d = json.loads(m.group(1))
+          if d.get('otimizador_mapa') != 1 or not d.get('placa') or not d.get('bios') or not isinstance(d.get('caminhos'), dict):
+              raise SystemExit('Mapa incompleto (precisa de otimizador_mapa=1, placa, bios e caminhos)')
+          permitidos = {'FLASH','EXPO_XMP','REBAR','ABOVE4G','CSM','SECUREBOOT','PBO','CURVE','SVM','CSTATES','IGPU','PCIE','UCLK','POWERDOWN','MCR','PL','UNDERVOLT'}
+          cam = {k: str(v)[:200] for k, v in d['caminhos'].items() if k in permitidos and v}
+          if not cam:
+              raise SystemExit('Nenhum caminho valido')
+          def slug(s):
+              s = unicodedata.normalize('NFKD', str(s)).encode('ascii', 'ignore').decode().lower()
+              return re.sub(r'[^a-z0-9]+', '-', s).strip('-')
+          arq = f"{slug(d['placa'])}__{slug(d['bios'])}.json"
+          caminho = os.path.join('bios', arq)
+          if os.path.exists(caminho):
+              antigo = json.load(open(caminho, encoding='utf-8'))
+              antigo.get('caminhos', {}).update(cam); cam = antigo['caminhos']
+          saida = {
+              'otimizador_mapa': 1,
+              'fabricante': str(d.get('fabricante', ''))[:60],
+              'placa': str(d['placa'])[:100],
+              'bios': str(d['bios'])[:40],
+              'tecla': str(d.get('tecla', ''))[:20],
+              'modo_avancado': str(d.get('modo_avancado', ''))[:40],
+              'caminhos': cam,
+              'observacoes': str(d.get('observacoes', ''))[:500],
+              'atualizado': datetime.date.today().isoformat(),
+              'issue': int(os.environ['NUM'])
+          }
+          json.dump(saida, open(caminho, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+          idx_p = os.path.join('bios', 'index.json')
+          idx = json.load(open(idx_p, encoding='utf-8')) if os.path.exists(idx_p) else {'versao': 1, 'mapas': []}
+          idx['mapas'] = [e for e in idx['mapas'] if e.get('arquivo') != arq]
+          idx['mapas'].append({'fabricante': saida['fabricante'], 'placa': saida['placa'], 'bios': saida['bios'], 'arquivo': arq, 'atualizado': saida['atualizado']})
+          idx['mapas'].sort(key=lambda e: (e['placa'].lower(), e['bios'].lower()))
+          json.dump(idx, open(idx_p, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f"arquivo={arq}\n")
+          PY
+
+      - name: Gravar no repositório
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bios/
+          git commit -m "Mapa de BIOS: ${{ steps.mapa.outputs.arquivo }} (issue #${{ github.event.issue.number }})" || echo "nada novo"
+          git push
+
+      - name: Avisar e fechar a issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue comment ${{ github.event.issue.number }} --repo ${{ github.repository }} --body "Mapa gravado em \`bios/${{ steps.mapa.outputs.arquivo }}\`. Obrigado! Quem tiver esta placa já recebe os caminhos no próximo scanner."
+          gh issue close ${{ github.event.issue.number }} --repo ${{ github.repository }}
