@@ -39,17 +39,30 @@ jobs:
               return re.sub(r'[^a-z0-9]+', '-', s).strip('-')
           arq = f"{slug(d['placa'])}__{slug(d['bios'])}.json"
           caminho = os.path.join('bios', arq)
+          det = {}
+          if isinstance(d.get('detalhes'), dict):
+              for k, v in d['detalhes'].items():
+                  if k in permitidos and isinstance(v, dict):
+                      det[k] = {c: str(v.get(c, ''))[:300] for c in ('nome', 'atual', 'valor', 'como', 'certeza') if v.get(c)}
+          chip = str(d.get('chipset', ''))[:10]
+          if not chip:
+              mm = re.search(r'(?<![A-Z0-9])([ABHQXZW])(\d{3})', str(d['placa']).upper())
+              chip = mm.group(1) + mm.group(2) if mm else ''
           if os.path.exists(caminho):
               antigo = json.load(open(caminho, encoding='utf-8'))
               antigo.get('caminhos', {}).update(cam); cam = antigo['caminhos']
+              antigo.get('detalhes', {}).update(det); det = antigo.get('detalhes', det)
           saida = {
               'otimizador_mapa': 1,
               'fabricante': str(d.get('fabricante', ''))[:60],
               'placa': str(d['placa'])[:100],
               'bios': str(d['bios'])[:40],
+              'chipset': chip,
+              'bios_fabricante': str(d.get('bios_fabricante', ''))[:30],
               'tecla': str(d.get('tecla', ''))[:20],
               'modo_avancado': str(d.get('modo_avancado', ''))[:40],
               'caminhos': cam,
+              'detalhes': det,
               'observacoes': str(d.get('observacoes', ''))[:500],
               'atualizado': datetime.date.today().isoformat(),
               'issue': int(os.environ['NUM'])
@@ -58,7 +71,7 @@ jobs:
           idx_p = os.path.join('bios', 'index.json')
           idx = json.load(open(idx_p, encoding='utf-8')) if os.path.exists(idx_p) else {'versao': 1, 'mapas': []}
           idx['mapas'] = [e for e in idx['mapas'] if e.get('arquivo') != arq]
-          idx['mapas'].append({'fabricante': saida['fabricante'], 'placa': saida['placa'], 'bios': saida['bios'], 'arquivo': arq, 'atualizado': saida['atualizado']})
+          idx['mapas'].append({'fabricante': saida['fabricante'], 'placa': saida['placa'], 'bios': saida['bios'], 'chipset': chip, 'arquivo': arq, 'atualizado': saida['atualizado']})
           idx['mapas'].sort(key=lambda e: (e['placa'].lower(), e['bios'].lower()))
           json.dump(idx, open(idx_p, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
